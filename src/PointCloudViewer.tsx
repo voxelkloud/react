@@ -1,4 +1,4 @@
-import type { BrotliDecompress } from "@voxelkloud/format-potree";
+import type { NodeDecompress } from "@voxelkloud/core";
 import { createPointCloudView } from "@voxelkloud/view";
 import type {
   ColorMode,
@@ -47,7 +47,7 @@ export interface PointCloudViewerProps {
    */
   readonly edl?: EdlOptions;
   /** Needed for BROTLI clouds; no browser exposes a brotli decoder to JS. */
-  readonly decompress?: BrotliDecompress;
+  readonly decompress?: NodeDecompress;
   /**
    * Show only the points captured in a GPS-time window, per cloud URL:
    * `{ [url]: [start, end] }`, in the file's own time units. A COPC carrying a
