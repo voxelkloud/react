@@ -44,6 +44,13 @@ export interface PointCloudViewerProps {
   readonly edl?: EdlOptions;
   /** Needed for BROTLI clouds; no browser exposes a brotli decoder to JS. */
   readonly decompress?: BrotliDecompress;
+  /**
+   * Show only the points captured in a GPS-time window, per cloud URL:
+   * `{ [url]: [start, end] }`, in the file's own time units. A COPC carrying a
+   * temporal index never fetches the nodes outside the window. Changing it
+   * loads the cloud again.
+   */
+  readonly timeWindows?: Readonly<Record<string, readonly [number, number]>>;
   /** `"arena"` (default) batches nodes into slabs; `"per-node"` is the fallback. */
   readonly sinkMode?: "arena" | "per-node";
   /**
@@ -85,6 +92,7 @@ export function PointCloudViewer({
   material,
   edl,
   decompress,
+  timeWindows,
   sinkMode,
   quality,
   controls = true,
@@ -100,7 +108,10 @@ export function PointCloudViewer({
   // Uma string é o caso de uma nuvem, que continua a ser a esmagadora maioria;
   // a lista é o mesmo caminho com mais entradas, e não um segundo componente.
   const urls = typeof url === "string" ? [url] : url;
-  const cloud = usePointClouds(urls, decompress === undefined ? {} : { decompress });
+  const cloud = usePointClouds(urls, {
+    ...(decompress !== undefined ? { decompress } : {}),
+    ...(timeWindows !== undefined ? { timeWindows } : {}),
+  });
 
   // Callbacks through refs: a caller passing an inline arrow must not tear the
   // renderer down and rebuild it on every parent render.
@@ -251,14 +262,18 @@ export function PointCloudViewer({
         // para idle/loading/error, e mudar a assinatura por causa do plural
         // partiria todos os chamadores por um campo que nenhum lê. Pronto com
         // várias nuvens, entrega a primeira — a âncora da cena.
-        cloud.kind === "ready"
+        // Sem nuvem nenhuma (uma cena só de modelo) não há uma primeira para
+        // entregar: para o overlay é como se nada estivesse a carregar.
+        cloud.kind === "ready" && cloud.clouds.length > 0
         ? {
             kind: "ready",
             source: cloud.clouds[0]!.source,
             hierarchy: cloud.clouds[0]!.hierarchy,
             openPoints: cloud.clouds[0]!.openPoints,
           }
-        : cloud;
+        : cloud.kind === "ready"
+          ? { kind: "idle" }
+          : cloud;
 
   return (
     <div

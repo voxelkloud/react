@@ -44,6 +44,14 @@ export interface UsePointCloudOptions {
    * ```
    */
   readonly decompress?: NodeDecompress;
+  /**
+   * A GPS-time window per URL, `[start, end]` in the file's own time units.
+   *
+   * Only `usePointClouds` reads it. A cloud with a window loads as the points
+   * inside it — see `LoadSourceOptions.timeWindow` — and a URL without one
+   * loads whole. Part of what is loaded, so changing it loads again.
+   */
+  readonly timeWindows?: Readonly<Record<string, readonly [number, number]>>;
 }
 
 /**
@@ -150,11 +158,20 @@ export function usePointClouds(
   const optionsRef = useRef(options);
   optionsRef.current = options;
   const key = urls.join("\n");
+  // By value, like the URLs: a fresh object literal per render must not reload,
+  // and a changed window must.
+  const windowsKey = JSON.stringify(
+    urls.map((u) => options.timeWindows?.[u] ?? null),
+  );
 
   useEffect(() => {
     const list = key === "" ? [] : key.split("\n");
+    // Uma lista VAZIA é uma cena pronta sem nuvens, e não "ainda nada": é o
+    // que abre um modelo (uma prancha convertida, um IFC) sozinho — o motor
+    // nasce, a cena existe, e quem chamou põe lá o que tem. Ficar em `idle`
+    // deixava o visualizador à espera de uma nuvem que nunca ia chegar.
     if (list.length === 0) {
-      setStatus({ kind: "idle" });
+      setStatus({ kind: "ready", clouds: [] });
       return;
     }
     let cancelled = false;
@@ -164,14 +181,16 @@ export function usePointClouds(
       try {
         setStatus({ kind: "loading", stage: "manifest" });
         const loaded = await Promise.all(
-          list.map((u) =>
-            loadPointCloud(u, {
+          list.map((u) => {
+            const timeWindow = optionsRef.current.timeWindows?.[u];
+            return loadPointCloud(u, {
               signal: controller.signal,
+              ...(timeWindow !== undefined ? { timeWindow } : {}),
               ...(optionsRef.current.decompress !== undefined
                 ? { points: { decompress: optionsRef.current.decompress } }
                 : {}),
-            }),
-          ),
+            });
+          }),
         );
         if (cancelled) return;
         setStatus({ kind: "loading", stage: "hierarchy" });
@@ -201,7 +220,7 @@ export function usePointClouds(
       cancelled = true;
       controller.abort();
     };
-  }, [key]);
+  }, [key, windowsKey]);
 
   return status;
 }
