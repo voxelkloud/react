@@ -41,7 +41,7 @@ export interface UsePointCloudOptions {
    * a driver that needs none.
    *
    * ```ts
-   * const { brotliDecompress } = await import("@voxelkloud/loader/brotli");
+   * const { brotliDecompress } = await import("@voxelkloud/format-potree/brotli");
    * ```
    */
   readonly decompress?: NodeDecompress;
