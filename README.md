@@ -51,4 +51,11 @@ for inspecting a cloud before rendering it. The hierarchy arrives a page at a
 time, as something asks for it; pass `expandAll: true` for the finished tree.
 The hook owns the tree and disposes it on unmount.
 
+## Capturing the canvas
+
+A still picture is not redrawn, so call `view.renderFrame()` right before
+`toDataURL()` or `drawImage()`, in the same task. Without it the capture can come
+out black, WebGL 2 included. After changing something the view only draws, such
+as a model you animate in its scene, call `view.invalidate()`.
+
 MIT.
