@@ -69,9 +69,16 @@ export interface PointCloudViewerProps {
   readonly onQuality?: (level: QualityLevel, index: number, auto: boolean) => void;
   /** Attach `three/addons` OrbitControls. Default `true`. */
   readonly controls?: boolean;
-  /** Called once per rendered frame with the LIVE stats object. */
+  /**
+   * Called once per animation frame with the LIVE stats object, whether or not
+   * that frame had anything new to draw.
+   */
   readonly onStats?: (stats: ViewStats) => void;
-  /** Called once the view exists, for imperative escape hatches. */
+  /**
+   * Called once the view exists, for imperative escape hatches. A still picture
+   * is not redrawn: after changing something the view only draws, such as a
+   * model you animate in its scene, call `view.invalidate()`.
+   */
   readonly onReady?: (view: PointCloudView) => void;
   /** Called when a cloud fails to load, or the renderer fails to start. */
   readonly onError?: (error: unknown) => void;
@@ -238,7 +245,8 @@ export function PointCloudViewer({
         const tick = () => {
           raf = requestAnimationFrame(tick);
           tickControls?.();
-          view?.renderFrame();
+          // Draws only when the picture would change.
+          view?.renderIfNeeded();
           if (view !== undefined) cbs.current.onStats?.(view.stats);
         };
         raf = requestAnimationFrame(tick);
