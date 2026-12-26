@@ -11,8 +11,9 @@ import type {
 } from "@voxelkloud/view";
 import type { CSSProperties } from "react";
 import { useEffect, useRef, useState } from "react";
+import type { Quaternion, Vector3 } from "three";
 import { usePointClouds } from "./use-point-cloud.js";
-import type { PointCloudStatus } from "./use-point-cloud.js";
+import type { PointCloudsStatus, PointCloudStatus } from "./use-point-cloud.js";
 
 export interface PointCloudViewerProps {
   /**
@@ -31,6 +32,9 @@ export interface PointCloudViewerProps {
    * Colour mode. Defaults to the cloud's own RGB when it has any, and to an
    * elevation ramp when it does not — LAS point format 1 carries intensity and
    * classification and no colour, which is most 3DEP lidar.
+   *
+   * Live, like `material`: changing either rebuilds the renderer and keeps the
+   * camera where it was.
    */
   readonly colorMode?: ColorMode;
   readonly material?: PointMaterialOptions;
@@ -69,9 +73,17 @@ export interface PointCloudViewerProps {
   readonly onStats?: (stats: ViewStats) => void;
   /** Called once the view exists, for imperative escape hatches. */
   readonly onReady?: (view: PointCloudView) => void;
+  /** Called when a cloud fails to load, or the renderer fails to start. */
   readonly onError?: (error: unknown) => void;
   /** Rendered while loading or on failure. Receives the raw status. */
   readonly renderOverlay?: (status: PointCloudStatus) => React.ReactNode;
+}
+
+interface CameraPose {
+  readonly cloud: PointCloudsStatus;
+  readonly position: Vector3;
+  readonly quaternion: Quaternion;
+  readonly target: Vector3 | undefined;
 }
 
 /**
@@ -105,6 +117,9 @@ export function PointCloudViewer({
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const viewRef = useRef<PointCloudView | undefined>(undefined);
   const [failure, setFailure] = useState<unknown>(undefined);
+  // Where the camera was when a rebuild took the view down. Only for the SAME
+  // clouds: a new one is framed from scratch.
+  const poseRef = useRef<CameraPose | undefined>(undefined);
   // Uma string é o caso de uma nuvem, que continua a ser a esmagadora maioria;
   // a lista é o mesmo caminho com mais entradas, e não um segundo componente.
   const urls = typeof url === "string" ? [url] : url;
@@ -119,6 +134,15 @@ export function PointCloudViewer({
   cbs.current = { onStats, onReady, onError, onQuality };
 
   useEffect(() => {
+    if (cloud.kind === "error") cbs.current.onError?.(cloud.error);
+  }, [cloud]);
+
+  // By value: which shader the points draw with is fixed when the view is
+  // built, and a fresh object literal per render must not rebuild it.
+  const materialKey = JSON.stringify([colorMode, material]);
+
+  useEffect(() => {
+    setFailure(undefined);
     const canvas = canvasRef.current;
     if (canvas === null || cloud.kind !== "ready") return;
 
@@ -127,6 +151,10 @@ export function PointCloudViewer({
     let disposeControls: (() => void) | undefined;
     let view: PointCloudView | undefined;
     let tickControls: (() => void) | undefined;
+    let target: { clone(): Vector3 } | undefined;
+    // While `init` is running the view has no GPU objects to release yet, so
+    // disposing it then would leak the ones it is about to create.
+    let initialising = false;
 
     (async () => {
       try {
@@ -154,14 +182,22 @@ export function PointCloudViewer({
             ...material,
           },
         });
-        await view.init();
-        if (cancelled) {
-          view.dispose();
-          return;
+        initialising = true;
+        try {
+          await view.init();
+        } finally {
+          initialising = false;
+          if (cancelled) view.dispose();
         }
+        if (cancelled) return;
         viewRef.current = view;
         for (const c of cloud.clouds) view.addCloud(c.source, c.hierarchy, c.openPoints);
         view.frameClouds();
+        const pose = poseRef.current?.cloud === cloud ? poseRef.current : undefined;
+        if (pose !== undefined) {
+          view.camera.position.copy(pose.position);
+          view.camera.quaternion.copy(pose.quaternion);
+        }
 
         const resize = () => {
           const r = canvas.getBoundingClientRect();
@@ -181,20 +217,20 @@ export function PointCloudViewer({
           const { OrbitControls } = await import(
             "three/addons/controls/OrbitControls.js"
           );
-          if (!cancelled) {
-            const c = new OrbitControls(view.camera, canvas);
-            c.enableDamping = true;
-            c.dampingFactor = 0.08;
-            c.zoomToCursor = true;
-            c.target.copy(view.targetForClouds());
-            c.update();
-            const prev = disposeControls;
-            disposeControls = () => {
-              prev?.();
-              c.dispose();
-            };
-            tickControls = () => c.update();
-          }
+          if (cancelled) return;
+          const c = new OrbitControls(view.camera, canvas);
+          c.enableDamping = true;
+          c.dampingFactor = 0.08;
+          c.zoomToCursor = true;
+          c.target.copy(pose?.target ?? view.targetForClouds());
+          c.update();
+          target = c.target;
+          const prev = disposeControls;
+          disposeControls = () => {
+            prev?.();
+            c.dispose();
+          };
+          tickControls = () => c.update();
         }
 
         cbs.current.onReady?.(view);
@@ -216,14 +252,23 @@ export function PointCloudViewer({
     return () => {
       cancelled = true;
       cancelAnimationFrame(raf);
+      if (viewRef.current !== undefined) {
+        const { camera } = viewRef.current;
+        poseRef.current = {
+          cloud,
+          position: camera.position.clone(),
+          quaternion: camera.quaternion.clone(),
+          target: target?.clone(),
+        };
+      }
       disposeControls?.();
-      view?.dispose();
+      if (!initialising) view?.dispose();
       viewRef.current = undefined;
     };
-    // `material` and `colorMode` are applied through setters below rather than
-    // by rebuilding, so they are deliberately not dependencies here.
+    // `lod`, `quality` and the EDL numbers are applied through setters below
+    // rather than by rebuilding, so they are deliberately not dependencies.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [cloud, controls, sinkMode, edl === undefined]);
+  }, [cloud, controls, sinkMode, edl === undefined, materialKey]);
 
   // Idempotent setters, so changing a quality knob does not tear down the GPU.
   // The deprecated alias is read here too, so a caller still passing

@@ -14,4 +14,7 @@ export type {
   UsePointCloudOptions,
 } from "./use-point-cloud.js";
 
-export const VOXELKLOUD_REACT_VERSION = "0.0.0";
+declare const __VERSION__: string;
+/** This package's version, written in by the build. */
+export const VOXELKLOUD_REACT_VERSION: string =
+  typeof __VERSION__ === "undefined" ? "0.0.0-dev" : __VERSION__;

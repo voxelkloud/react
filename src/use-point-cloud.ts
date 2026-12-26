@@ -8,8 +8,9 @@ import type {
   PointCloudTreeBase,
   PointReaderFactory,
 } from "@voxelkloud/core";
-import { loadPointCloud } from "@voxelkloud/loader";
-import { useEffect, useRef, useState } from "react";
+import { loadPointClouds } from "@voxelkloud/loader";
+import type { LoadedPointCloud } from "@voxelkloud/loader";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 /** What the loader is doing right now. */
 export type PointCloudStatus =
@@ -26,12 +27,12 @@ export type PointCloudStatus =
 
 export interface UsePointCloudOptions {
   /**
-   * Expand the WHOLE hierarchy before reporting ready.
+   * Walk the WHOLE hierarchy before reporting ready. Default `false`.
    *
-   * Default `true`, and cheap: Task 3's policy buys the entire hierarchy.bin in
-   * one request, so this is parsing already-resident bytes rather than more
-   * I/O — 100 KB and ~2 ms for autzen. With it off, descent expands chunks as
-   * the camera reaches them.
+   * The viewer asks for the pages the camera reaches, so this is for a caller
+   * that wants the finished tree in hand — a node count, a full traversal. On a
+   * large COPC, EPT or 3D Tiles set it is hundreds of requests before the first
+   * point is drawn.
    */
   readonly expandAll?: boolean;
   /**
@@ -47,7 +48,7 @@ export interface UsePointCloudOptions {
   /**
    * A GPS-time window per URL, `[start, end]` in the file's own time units.
    *
-   * Only `usePointClouds` reads it. A cloud with a window loads as the points
+   * A cloud with a window loads as the points
    * inside it — see `LoadSourceOptions.timeWindow` — and a URL without one
    * loads whole. Part of what is loaded, so changing it loads again.
    */
@@ -63,64 +64,19 @@ export interface UsePointCloudOptions {
  * wrapper over this plus `@voxelkloud/view`.
  *
  * Cancels cleanly: a URL change or an unmount aborts whatever is in flight and
- * the stale result is discarded rather than committed to state.
+ * the stale result is discarded rather than committed to state. The tree belongs
+ * to this hook and is disposed with it, so do not keep it past the component.
  */
 export function usePointCloud(
   url: string | undefined,
   options: UsePointCloudOptions = {},
 ): PointCloudStatus {
-  const [status, setStatus] = useState<PointCloudStatus>({ kind: "idle" });
-  // Read through a ref so a caller passing an inline object literal does not
-  // re-trigger the load on every render.
-  const optionsRef = useRef(options);
-  optionsRef.current = options;
-
-  useEffect(() => {
-    if (url === undefined) {
-      setStatus({ kind: "idle" });
-      return;
-    }
-    let cancelled = false;
-    const controller = new AbortController();
-
-    (async () => {
-      try {
-        setStatus({ kind: "loading", stage: "manifest" });
-        // One call: identify the format, load the source AND open the tree.
-        // Splitting it would put the format switch back in this component —
-        // knowing which driver won is exactly what the registry removes.
-        const {
-          source,
-          tree: hierarchy,
-          openPoints,
-        } = await loadPointCloud(url, {
-          signal: controller.signal,
-          ...(optionsRef.current.decompress !== undefined
-            ? { points: { decompress: optionsRef.current.decompress } }
-            : {}),
-        });
-        if (cancelled) return;
-        setStatus({ kind: "loading", stage: "hierarchy" });
-
-        if (optionsRef.current.expandAll !== false) await hierarchy.expandAll();
-        if (cancelled) {
-          hierarchy.dispose();
-          return;
-        }
-        setStatus({ kind: "ready", source, hierarchy, openPoints });
-      } catch (error) {
-        if (cancelled) return;
-        setStatus({ kind: "error", error });
-      }
-    })();
-
-    return () => {
-      cancelled = true;
-      controller.abort();
-    };
-  }, [url]);
-
-  return status;
+  const all = usePointClouds(url === undefined ? [] : [url], options);
+  return useMemo(() => {
+    if (all.kind !== "ready") return all;
+    const cloud = all.clouds[0];
+    return cloud === undefined ? { kind: "idle" } : { kind: "ready", ...cloud };
+  }, [all]);
 }
 
 /** What the loader is doing for a SET of clouds. */
@@ -175,50 +131,44 @@ export function usePointClouds(
       return;
     }
     let cancelled = false;
+    let loaded: readonly LoadedPointCloud[] = [];
     const controller = new AbortController();
+    const { decompress, expandAll, timeWindows } = optionsRef.current;
 
-    (async () => {
-      try {
-        setStatus({ kind: "loading", stage: "manifest" });
-        const loaded = await Promise.all(
-          list.map((u) => {
-            const timeWindow = optionsRef.current.timeWindows?.[u];
-            return loadPointCloud(u, {
-              signal: controller.signal,
-              ...(timeWindow !== undefined ? { timeWindow } : {}),
-              ...(optionsRef.current.decompress !== undefined
-                ? { points: { decompress: optionsRef.current.decompress } }
-                : {}),
-            });
-          }),
-        );
-        if (cancelled) return;
-        setStatus({ kind: "loading", stage: "hierarchy" });
-        if (optionsRef.current.expandAll !== false)
-          await Promise.all(loaded.map((l) => l.tree.expandAll()));
+    setStatus({ kind: "loading", stage: "manifest" });
+    loadPointClouds(list, {
+      signal: controller.signal,
+      onOpened: () => {
+        if (!cancelled) setStatus({ kind: "loading", stage: "hierarchy" });
+      },
+      ...(expandAll !== undefined ? { expandAll } : {}),
+      ...(timeWindows !== undefined ? { timeWindows } : {}),
+      ...(decompress !== undefined ? { points: { decompress } } : {}),
+    }).then(
+      (clouds) => {
         if (cancelled) {
-          // Every tree, not just the ones that finished: `Promise.all` above
-          // resolves them all or none, so a cancel here leaks the whole set.
-          for (const l of loaded) l.tree.dispose();
+          for (const c of clouds) c.tree.dispose();
           return;
         }
+        loaded = clouds;
         setStatus({
           kind: "ready",
-          clouds: loaded.map((l) => ({
-            source: l.source,
-            hierarchy: l.tree,
-            openPoints: l.openPoints,
+          clouds: clouds.map((c) => ({
+            source: c.source,
+            hierarchy: c.tree,
+            openPoints: c.openPoints,
           })),
         });
-      } catch (error) {
-        if (cancelled) return;
-        setStatus({ kind: "error", error });
-      }
-    })();
+      },
+      (error: unknown) => {
+        if (!cancelled) setStatus({ kind: "error", error });
+      },
+    );
 
     return () => {
       cancelled = true;
       controller.abort();
+      for (const c of loaded) c.tree.dispose();
     };
   }, [key, windowsKey]);
 
